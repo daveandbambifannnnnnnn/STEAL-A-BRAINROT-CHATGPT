@@ -1,0 +1,961 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Steal A Brainrot</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  html,body { height:100%; margin:0; overflow:hidden; font-family: Inter, Roboto, Arial; background:#bfe6ff; }
+  #ui {
+    position: absolute; left: 12px; top:12px; width:320px; background: rgba(255,255,255,0.85);
+    padding:10px; border-radius:8px; box-shadow: 0 6px 18px rgba(0,0,0,0.2);
+  }
+  #stats { font-size:14px; line-height:1.6; }
+  #feed { margin-top:8px; height:96px; overflow:auto; background:rgba(0,0,0,0.04); padding:6px; border-radius:6px; font-size:12px; }
+  #controls { position: absolute; right:12px; bottom:12px; background: rgba(255,255,255,0.9); padding:10px; border-radius:8px; width:320px; }
+  #canvas { display:block; width:100%; height:100%; }
+  .btn {
+    display:inline-block; padding:6px 8px; background:#1187ff; color:white; border-radius:6px; cursor:pointer; margin:4px 2px; font-size:13px;
+  }
+  .small { font-size:12px; color:#333; }
+  #tutorial { position: absolute; left:50%; transform:translateX(-50%); top:60px; background:rgba(0,0,0,0.75); color:white; padding:10px 14px; border-radius:8px; font-size:14px; display:none;}
+  #hint { position: absolute; left:50%; transform:translateX(-50%); bottom:140px; background: rgba(0,0,0,0.6); color:#fff; padding:8px 12px; border-radius:6px; font-size:13px; display:none; }
+  #miniHud { position:absolute; right:12px; top:12px; background: rgba(255,255,255,0.85); padding:8px; border-radius:8px; width:170px; font-size:13px; }
+  .rarity {
+    display:inline-block; font-weight:700; padding:2px 6px; border-radius:6px; color:white; margin-right:6px;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+
+<div id="ui">
+  <div style="display:flex;align-items:center;justify-content:space-between;">
+    <div><strong>Brainrot Heist — Prototype</strong></div>
+    <div style="font-size:12px;color:#333">v1.0</div>
+  </div>
+  <div id="stats">
+    Cash: $<span id="cash">0</span> &nbsp; | &nbsp; Income/sec: $<span id="income">0</span><br/>
+    Owned Units: <span id="owned">0</span> &nbsp; | &nbsp; Holding: <span id="holding">None</span><br/>
+    Shield: <button id="shieldBtn" class="btn" style="background:#ff8c00;">Activate</button> <small id="shieldCd" class="small">(Ready)</small>
+  </div>
+
+  <div style="margin-top:8px;">
+    <div><strong>Last events</strong></div>
+    <div id="feed"></div>
+  </div>
+  <div style="margin-top:8px;">
+    <div style="font-size:12px;color:#222;margin-bottom:6px"><strong>Quick keys</strong></div>
+    <div class="small">WASD move • Shift sprint • Space jump • E interact/buy/steal • Q drop • H tutorial</div>
+  </div>
+</div>
+
+<div id="miniHud">
+  <div><strong>Plots</strong></div>
+  <div id="plotsList"></div>
+</div>
+
+<div id="controls">
+  <div style="font-weight:600;margin-bottom:6px">Controls</div>
+  <div style="font-size:13px">WASD: move &nbsp; Shift: sprint &nbsp; Space: jump</div>
+  <div style="font-size:13px; margin-top:6px">E: interact/buy/steal • Q: drop • H: toggle tutorial</div>
+</div>
+
+<div id="tutorial">Tip: Walk up to a unit on the conveyor and press <strong>E</strong> to buy it. Carry it back to your plot and press <strong>E</strong> to place it and earn income. Steal from NPC plots — but watch their shields and guards!</div>
+<div id="hint"></div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.155.0/build/three.module.js';
+import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.155.0/examples/jsm/controls/OrbitControls.js';
+
+(() => {
+  // === Basic three.js setup ===
+  const canvas = document.getElementById('canvas');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+  renderer.setPixelRatio(window.devicePixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xbfe6ff);
+
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 2000);
+  camera.position.set(0, 12, 20);
+
+  // third-person follow target
+  const followOffset = new THREE.Vector3(0, 6, 12);
+
+  // Lights
+  const ambient = new THREE.HemisphereLight(0xffffff, 0x444466, 0.85);
+  scene.add(ambient);
+  const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+  dir.position.set(20,40,10);
+  dir.castShadow = true;
+  dir.shadow.camera.left = -40; dir.shadow.camera.right = 40;
+  dir.shadow.camera.top = 40; dir.shadow.camera.bottom = -40;
+  scene.add(dir);
+
+  // Ground
+  const groundGeo = new THREE.PlaneGeometry(160, 160);
+  const groundMat = new THREE.MeshStandardMaterial({ color: 0x87c16f, roughness:0.9, metalness:0.1 });
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.rotation.x = -Math.PI/2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // Simple low-poly house blocks and decorative geometry to suggest "world"
+  function mkBox(w,h,d,color) {
+    const g = new THREE.BoxGeometry(w,h,d);
+    const m = new THREE.MeshStandardMaterial({ color, flatShading:true });
+    const mesh = new THREE.Mesh(g,m);
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    return mesh;
+  }
+  // create some blocky buildings
+  const buildings = new THREE.Group();
+  for (let i=0;i<6;i++){
+    const b = mkBox(6+Math.random()*6, 3+Math.random()*6, 6+Math.random()*6, new THREE.Color().setHSL(0.1+Math.random()*0.2,0.6,0.5));
+    b.position.set((Math.random()-0.5)*90, b.geometry.parameters.height/2, (Math.random()-0.5)*90);
+    buildings.add(b);
+  }
+  scene.add(buildings);
+
+  // Conveyor belt center
+  const conveyor = new THREE.Group();
+  scene.add(conveyor);
+  const beltBase = mkBox(2.8,0.5,60,0x333333);
+  beltBase.position.set(0,0.25,0);
+  conveyor.add(beltBase);
+
+  // simple repeating stripe on belt - use canvas texture
+  const beltCanvas = document.createElement('canvas');
+  beltCanvas.width = 512; beltCanvas.height = 64;
+  const bctx = beltCanvas.getContext('2d');
+  bctx.fillStyle = '#333'; bctx.fillRect(0,0,512,64);
+  bctx.fillStyle = '#222'; bctx.fillRect(0,0,512,32);
+  for(let i=0;i<16;i++){
+    bctx.fillStyle = (i%2===0)?'#444':'#555';
+    bctx.fillRect(i*32,32,16,32);
+  }
+  const beltTex = new THREE.CanvasTexture(beltCanvas);
+  beltTex.wrapS = beltTex.wrapT = THREE.RepeatWrapping;
+  beltTex.repeat.set(1,8);
+
+  const beltTopGeo = new THREE.BoxGeometry(2.5,0.05,60);
+  const beltTopMat = new THREE.MeshStandardMaterial({ map: beltTex, metalness:0.1, roughness:0.6 });
+  const beltTop = new THREE.Mesh(beltTopGeo, beltTopMat);
+  beltTop.position.set(0,0.52,0); beltTop.receiveShadow = true;
+  conveyor.add(beltTop);
+
+  // Spawn and conveyor logic
+  const unitsOnBelt = [];
+  const unitIdCounter = { v: 1 };
+  const RARITIES = [
+    { name:'Common', weight:35, priceBase:30, incomeBase:1, color:'#bfbfbf' },
+    { name:'Rare', weight:25, priceBase:70, incomeBase:3, color:'#2fa4ff' },
+    { name:'Epic', weight:18, priceBase:180, incomeBase:8, color:'#b459ff' },
+    { name:'Legendary', weight:12, priceBase:420, incomeBase:20, color:'#ff9b2f' },
+    { name:'Mythic', weight:7, priceBase:1200, incomeBase:60, color:'#ffd700' },
+    { name:'Secret', weight:2, priceBase:4500, incomeBase:200, color:'#ff4db3' },
+    { name:'OG', weight:1, priceBase:12000, incomeBase:800, color:'#00ffee' }
+  ];
+  const MUTATIONS = [
+    { name:'None', mult:1, color:0xffffff },
+    { name:'Gold', mult:2, color:0xffd54f },
+    { name:'Diamond', mult:3, color:0x9de5ff },
+    { name:'Rainbow', mult:4, color:0xff66cc },
+    { name:'Galaxy', mult:6, color:0x8f6bff }
+  ];
+  // weighted rarity selection
+  function pickRarity(){
+    const total = RARITIES.reduce((s,r)=>s+r.weight,0);
+    let r = Math.random()*total;
+    for (const item of RARITIES){
+      r -= item.weight;
+      if (r<=0) return item;
+    }
+    return RARITIES[0];
+  }
+  function pickMutation(){
+    // rare mutations only rarely appear
+    const roll = Math.random();
+    if (roll < 0.015) return MUTATIONS[4]; // galaxy very rare
+    if (roll < 0.04) return MUTATIONS[3];
+    if (roll < 0.1) return MUTATIONS[2];
+    if (roll < 0.22) return MUTATIONS[1];
+    return MUTATIONS[0];
+  }
+
+  // create a "brainrot unit" mesh (blocky creature)
+  function createUnitMesh(rarity, mutation, name) {
+    const group = new THREE.Group();
+    const hue = new THREE.Color(rarity.color);
+    const bodyGeom = new THREE.BoxGeometry(1.1,1.6,0.9);
+    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+    canvas.width = 128; canvas.height = 128;
+    // simple procedural face texture
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0,0,128,128);
+    ctx.fillStyle = '#'+hue.getHexString(); ctx.fillRect(4,4,120,120);
+    ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.fillRect(6,6,108,40);
+    ctx.fillStyle = '#000'; ctx.font='bold 22px Arial'; ctx.fillText(name.substr(0,6), 12, 28);
+    const tex = new THREE.CanvasTexture(canvas);
+    const mat = new THREE.MeshStandardMaterial({ map: tex, flatShading:true });
+    const body = new THREE.Mesh(bodyGeom, mat);
+    body.castShadow = true; body.receiveShadow = true;
+    group.add(body);
+
+    const eyeGeom = new THREE.SphereGeometry(0.12,8,6);
+    const eyeMat = new THREE.MeshStandardMaterial({ color:0xffffff, metalness:0.1, roughness:0.5 });
+    const eyeL = new THREE.Mesh(eyeGeom, eyeMat); eyeL.position.set(-0.26,0.15,0.5); group.add(eyeL);
+    const eyeR = eyeL.clone(); eyeR.position.x = 0.26; group.add(eyeR);
+    group.scale.set(1.2,1.2,1.2);
+    // mutation glow / accent
+    if (mutation && mutation.name !== 'None') {
+      const g = new THREE.Mesh(new THREE.SphereGeometry(0.4,8,6), new THREE.MeshBasicMaterial({ color:mutation.color, opacity:0.55, transparent:true }));
+      g.position.set(0,0.6,0); group.add(g);
+    }
+    return group;
+  }
+
+  function makeUnitObject(name=null) {
+    const rarity = pickRarity();
+    const mutation = pickMutation();
+    const id = unitIdCounter.v++;
+    const generatedName = name || (rarity.name.slice(0,3).toUpperCase() + '-' + id);
+    const price = Math.max(10, Math.round(rarity.priceBase * (1 + Math.random()*0.35)));
+    const income = Math.max(0.1, Math.round(rarity.incomeBase * mutation.mult));
+    const mesh = createUnitMesh(rarity, mutation, generatedName);
+    mesh.userData = {
+      id, name: generatedName, rarity:rarity.name, price, income, owner:null, mutation:mutation.name, state:'onbelt'
+    };
+    return mesh;
+  }
+
+  // conveyor spawn logic
+  let lastSpawn = 0;
+  const spawnInterval = 2200; // ms
+  const beltLength = 54;
+  const spawnPointZ = -27;
+  const despawnPointZ = 27;
+  const beltSpeed = 0.014; // movement speed along z per frame unit (we will move units manually)
+
+  function spawnUnitOnBelt(){
+    const u = makeUnitObject();
+    u.position.set(0,1.3, spawnPointZ + (Math.random()*2-1)); // slight jitter
+    scene.add(u);
+    unitsOnBelt.push(u);
+    addFeed(`A ${u.userData.rarity} unit spawned: ${u.userData.name}`);
+  }
+
+  // === Player & plots & NPCs ===
+  // player is a simple capsule-like box
+  const player = mkBox(1.2,1.8,1.0,0x3a6eff);
+  player.position.set(-6, 0.9, 20);
+  player.userData = { type:'player', holding:null, cash:200, incomePerSec:0, ownedUnits:[] };
+  player.castShadow=true; player.receiveShadow=true;
+  scene.add(player);
+
+  // simple collision boxes list
+  const colliders = [ground];
+
+  // create plots around the conveyor: player plot + 3 NPC plots
+  const plots = [];
+  function createPlot(x,z, ownerName, isPlayer=false) {
+    const plot = { x,z, owner:ownerName, units:[], mesh:null, shield:false, shieldUntil:0, shieldCooldownUntil:0 };
+    const base = mkBox(6,0.2,6, isPlayer?0xaaddff:0xffe6a7);
+    base.position.set(x,0.11,z);
+    scene.add(base);
+    const sign = mkBox(2.2,1.2,0.2, 0x444444);
+    sign.position.set(x,1.0,z+2.8);
+    scene.add(sign);
+    const signCanvas = document.createElement('canvas'); signCanvas.width=256; signCanvas.height=128;
+    const sctx = signCanvas.getContext('2d'); sctx.fillStyle=(isPlayer? '#2a86ff':'#ba5d2a'); sctx.fillRect(0,0,256,128);
+    sctx.fillStyle='#fff'; sctx.font='28px Arial'; sctx.fillText(ownerName, 10,72);
+    const sTex = new THREE.CanvasTexture(signCanvas);
+    sign.material = new THREE.MeshStandardMaterial({ map:sTex });
+    // display area marker
+    const display = mkBox(4.5,0.08,2.5,0xffffff);
+    display.position.set(x,0.2,z);
+    scene.add(display);
+    plot.mesh = base; plot.sign = sign; plot.display = display; plot.isPlayer = isPlayer;
+    colliders.push(base);
+    plots.push(plot);
+    return plot;
+  }
+  createPlot(-6, 24, "YOU", true);
+  createPlot(-20, -10, "NPC A", false);
+  createPlot(12, -10, "NPC B", false);
+  createPlot(26, 18, "NPC C", false);
+
+  // helper: find plot by owner
+  function getPlotByOwner(name) { return plots.find(p=>p.owner===name); }
+
+  // show plots in miniHud
+  function updatePlotsHUD(){
+    const el = document.getElementById('plotsList'); el.innerHTML = '';
+    plots.forEach((p,idx)=>{
+      const count = p.units.length;
+      const shieldText = p.shield? `<span style="color:green">Shield</span>` : `<span style="color:gray">Open</span>`;
+      el.innerHTML += `<div style="margin-bottom:6px"><b>${p.owner}</b>: ${count} units • ${shieldText}</div>`;
+    });
+  }
+
+  // NPC simple object
+  class NPC {
+    constructor(name, plot) {
+      this.name = name; this.plot = plot; this.mesh = mkBox(1.2,1.8,1.0, Math.random()*0xffffff);
+      this.mesh.position.set(plot.x+Math.random()*2-1,0.9,plot.z+1.6);
+      this.mesh.userData = { npc: this };
+      this.state = 'idle'; this.targetUnit = null; this.cash = 150;
+      scene.add(this.mesh); colliders.push(this.mesh);
+      this.ownedUnits = [];
+    }
+    tick(dt) {
+      // simple behavior: if idle sometimes go buy from belt; sometimes steal from others
+      if (this.state === 'idle') {
+        if (Math.random() < 0.004) { this.state='buying'; this.buyTimer=0; }
+        else if (Math.random() < 0.003) { this.state='stealing'; this.pickStealTarget(); }
+      } else if (this.state==='buying') {
+        // walk to spawn region near conveyor, attempt buy
+        const target = new THREE.Vector3(0,1.3, spawnPointZ+6 + (Math.random()*4-2));
+        this.moveToward(target, dt);
+        this.buyTimer += dt;
+        if (this.buyTimer > 2.2) {
+          // attempt to buy any unit near target
+          const candidate = unitsOnBelt.find(u => Math.abs(u.position.z - target.z) < 2 && Math.abs(u.position.x-target.x) < 2);
+          if (candidate && this.cash >= candidate.userData.price) {
+            this.cash -= candidate.userData.price;
+            // purchase: removed from belt and added to NPC inventory temporarily
+            removeUnitFromBelt(candidate);
+            candidate.userData.owner = this.name;
+            this.ownedUnits.push(candidate);
+            addFeed(`${this.name} bought ${candidate.userData.rarity} ${candidate.userData.name}`);
+            // go place at own plot
+            this.state='placing'; this.targetUnit = candidate;
+            return;
+          } else {
+            // sometimes decide to stop
+            if (Math.random() < 0.6) { this.state='idle'; }
+          }
+        }
+      } else if (this.state==='placing') {
+        if (!this.targetUnit) { this.state='idle'; return; }
+        const plotPos = new THREE.Vector3(this.plot.x, 1.2, this.plot.z);
+        this.moveToward(plotPos, dt);
+        if (this.mesh.position.distanceTo(plotPos) < 2.2) {
+          // place the unit into plot
+          this.placeUnit(this.targetUnit);
+          this.targetUnit = null;
+          this.state='idle';
+        }
+      } else if (this.state==='stealing') {
+        if (!this.targetUnit || this.targetUnit.userData.owner===this.name) {
+          this.pickStealTarget();
+        }
+        if (this.targetUnit) {
+          // move toward target plot unit
+          const targetPos = this.targetUnit.position.clone();
+          this.moveToward(targetPos, dt);
+          // if near, attempt steal (if not shielded)
+          const ownerPlot = getPlotByOwner(this.targetUnit.userData.owner);
+          if (ownerPlot && ownerPlot.shield) {
+            // retreat
+            this.state='idle';
+            addFeed(`${this.name} aborted steal (shield)`);
+          } else if (this.mesh.position.distanceTo(this.targetUnit.position) < 1.8) {
+            // steal success: pick up
+            // remove unit from plot if it was placed there
+            removeUnitFromPlot(this.targetUnit);
+            this.targetUnit.userData.owner = this.name + ' (stolen)'; // mark as stolen until returned
+            this.ownedUnits.push(this.targetUnit);
+            this.state='returning';
+            addFeed(`${this.name} stole ${this.targetUnit.userData.name} from ${ownerPlot.owner}`);
+          }
+        } else {
+          this.state='idle';
+        }
+      } else if (this.state==='returning') {
+        // go to own plot and place there
+        const dest = new THREE.Vector3(this.plot.x, 1.2, this.plot.z);
+        this.moveToward(dest, dt);
+        if (this.mesh.position.distanceTo(dest) < 2.2) {
+          // deposit last stolen unit into own plot (make it theirs)
+          const u = this.ownedUnits.pop();
+          if (u) {
+            u.userData.owner = this.name;
+            placeUnitInPlot(u, this.plot);
+            addFeed(`${this.name} secured stolen ${u.userData.name} at ${this.plot.owner}`);
+          }
+          this.state='idle';
+        }
+      }
+    }
+    pickStealTarget() {
+      // choose another plot to steal from with at least one unit and not own
+      const candidates = plots.filter(p=>p.owner!==this.name && p.units.length>0 && !p.shield);
+      if (candidates.length===0) { this.state='idle'; return; }
+      const targetPlot = candidates[Math.floor(Math.random()*candidates.length)];
+      // pick highest income unit to steal
+      this.targetUnit = targetPlot.units.reduce((best,u)=>!best || u.userData.income>best.userData.income?u:best, null);
+      if (!this.targetUnit) { this.state='idle'; }
+    }
+    moveToward(targetVec, dt) {
+      const pos = this.mesh.position;
+      const dir = new THREE.Vector3().subVectors(targetVec, pos);
+      dir.y = 0;
+      if (dir.length() > 0.05) {
+        dir.normalize();
+        const speed = 3.0; // npc speed
+        pos.x += dir.x * speed * dt;
+        pos.z += dir.z * speed * dt;
+      }
+    }
+    placeUnit(unit) {
+      placeUnitInPlot(unit, this.plot);
+    }
+  }
+
+  // instantiate NPCs for each NPC plot
+  const npcList = [];
+  plots.forEach(p => {
+    if (!p.isPlayer) {
+      const npc = new NPC(p.owner, p);
+      npcList.push(npc);
+    }
+  });
+
+  // placeUnitInPlot: visually position unit on plot display and mark owner
+  function placeUnitInPlot(unit, plot) {
+    // position neatly
+    const count = plot.units.length;
+    const spacing = 1.2;
+    unit.position.set(plot.x - 1.4 + (count%3)*spacing, 1.3, plot.z - 0.5 + Math.floor(count/3)*1.2);
+    unit.userData.owner = plot.owner;
+    unit.userData.state = 'placed';
+    scene.add(unit);
+    plot.units.push(unit);
+    unit.scale.set(1,1,1);
+    if (plot.isPlayer) {
+      player.userData.ownedUnits.push(unit);
+    }
+    updateOwnerIncome();
+    updatePlotsHUD();
+  }
+
+  // removeUnitFromPlot: remove from its plot units array
+  function removeUnitFromPlot(unit) {
+    const plot = plots.find(p=>p.units.includes(unit));
+    if (!plot) return;
+    const idx = plot.units.indexOf(unit);
+    if (idx>=0) plot.units.splice(idx,1);
+    // if player removed, remove from player's ownedUnits too
+    if (plot.isPlayer) {
+      const idx2 = player.userData.ownedUnits.indexOf(unit);
+      if (idx2>=0) player.userData.ownedUnits.splice(idx2,1);
+    }
+    updateOwnerIncome();
+    updatePlotsHUD();
+  }
+
+  function removeUnitFromBelt(unit) {
+    const idx = unitsOnBelt.indexOf(unit);
+    if (idx>=0) unitsOnBelt.splice(idx,1);
+    // not removing from scene yet (it will be repositioned)
+  }
+
+  // steal logic when player interacts
+  function playerTryInteract() {
+    // if near a unit on belt -> buy
+    const nearBeltUnit = unitsOnBelt.find(u => u.position.distanceTo(player.position) < 2.4);
+    if (nearBeltUnit) {
+      // buy attempt
+      if (player.userData.cash >= nearBeltUnit.userData.price) {
+        player.userData.cash -= nearBeltUnit.userData.price;
+        removeUnitFromBelt(nearBeltUnit);
+        nearBeltUnit.userData.owner = 'YOU';
+        // temporarily place in player's hand (holding)
+        pickupUnitByPlayer(nearBeltUnit);
+        addFeed(`You bought ${nearBeltUnit.userData.rarity} ${nearBeltUnit.userData.name} for $${nearBeltUnit.userData.price}`);
+        audioPlay('coin');
+        updateHUD();
+      } else {
+        addFeed('Not enough cash to buy that unit.');
+        audioPlay('denied');
+      }
+      return;
+    }
+    // if near a placed unit in a plot not owned by player => attempt steal
+    const targetPlaced = findClosestPlacedUnit(player.position, 2.2);
+    if (targetPlaced) {
+      const ownerPlot = plots.find(p => p.owner === targetPlaced.userData.owner || p.owner === targetPlaced.userData.owner.replace(' (stolen)',''));
+      // can't steal from our own plot; can't if shield
+      if (ownerPlot && ownerPlot.isPlayer) { addFeed('This is yours!'); return; }
+      if (ownerPlot && ownerPlot.shield) { addFeed('Plot is shielded!'); audioPlay('denied'); return; }
+      // pick up the placed unit
+      removeUnitFromPlot(targetPlaced);
+      pickupUnitByPlayer(targetPlaced, true); // stolen
+      addFeed(`You stole ${targetPlaced.userData.name} from ${ownerPlot.owner}!`);
+      audioPlay('steal');
+      return;
+    }
+    addFeed('Nothing to interact with nearby.');
+  }
+
+  function pickupUnitByPlayer(unit, stolen=false) {
+    // attach to player
+    player.userData.holding = unit;
+    unit.userData.state = 'holding';
+    unit.userData.owner = stolen ? unit.userData.owner + ' (stolen)' : 'YOU';
+    // position the unit above player and make it follow
+    unit.position.set(player.position.x, player.position.y + 1.5, player.position.z - 1.4);
+    scene.add(unit);
+    updateHUD();
+  }
+
+  function playerDropHeldUnit() {
+    const u = player.userData.holding;
+    if (!u) { addFeed('You are not holding anything.'); return; }
+    // drop to ground near player
+    u.position.set(player.position.x + (Math.random()*1-0.5), 1.2, player.position.z + 1.2);
+    u.userData.state = 'dropped';
+    u.userData.owner = null;
+    player.userData.holding = null;
+    addFeed(`You dropped ${u.userData.name}`);
+    updateHUD();
+  }
+
+  // function to find nearest placed unit to a position within radius
+  function findClosestPlacedUnit(pos, radius) {
+    let found = null;
+    for (const p of plots) {
+      for (const u of p.units) {
+        if (u.position.distanceTo(pos) < radius) {
+          return u;
+        }
+      }
+    }
+    return null;
+  }
+
+  // placing into player's plot (completing a steal)
+  function tryPlaceInPlayerPlot() {
+    const playerPlot = plots.find(p=>p.isPlayer);
+    if (!player.userData.holding) { addFeed('You are not holding a unit.'); return; }
+    const distance = player.position.distanceTo(new THREE.Vector3(playerPlot.x, player.position.y, playerPlot.z));
+    if (distance > 4.0) { addFeed('Move closer to your plot to place the unit.'); return; }
+    // place
+    const unit = player.userData.holding;
+    player.userData.holding = null;
+    unit.userData.state = 'placed';
+    unit.userData.owner = 'YOU';
+    placeUnitInPlot(unit, playerPlot);
+    audioPlay('place');
+    addFeed(`You placed ${unit.userData.name} into your plot. It now generates $${unit.userData.income}/sec.`);
+    updateHUD();
+  }
+
+  // shield logic for player's plot
+  const shieldBtn = document.getElementById('shieldBtn');
+  shieldBtn.addEventListener('click', ()=> togglePlayerShield());
+  function togglePlayerShield(){
+    const p = plots.find(pl => pl.isPlayer);
+    const now = performance.now();
+    if (p.shield) {
+      // manual disable
+      p.shield = false;
+      p.shieldUntil = 0;
+      addFeed('You disabled your plot shield.');
+    } else {
+      if (now < p.shieldCooldownUntil) {
+        addFeed('Shield on cooldown.');
+        return;
+      }
+      p.shield = true;
+      p.shieldUntil = now + 8000; // 8 seconds
+      p.shieldCooldownUntil = now + 20000; // 20 second cooldown
+      addFeed('Your plot is shielded for 8 seconds.');
+      audioPlay('shield');
+    }
+    updateHUD();
+  }
+
+  // periodic check to remove expired shields
+  function updateShields(now) {
+    plots.forEach(p=>{
+      if (p.shield && now > p.shieldUntil) {
+        p.shield = false;
+        p.shieldUntil = 0;
+        addFeed(`${p.owner}'s shield expired.`);
+      }
+    });
+  }
+
+  // income tickers and owner incomes
+  function updateOwnerIncome() {
+    // recompute incomes for each owner
+    plots.forEach(p=>{
+      let total = 0;
+      p.units.forEach(u => total += u.userData.income);
+      p.incomePerSec = total;
+    });
+    // player's income
+    const playerPlot = plots.find(pl=>pl.isPlayer);
+    player.userData.incomePerSec = playerPlot.incomePerSec || 0;
+  }
+
+  // periodic tick giving income every second
+  let lastIncomeTime = performance.now();
+  function incomeTick(now) {
+    if (now - lastIncomeTime > 1000) {
+      lastIncomeTime = now;
+      // add to each owner (player and NPCs)
+      plots.forEach(p=>{
+        if (p.incomePerSec && p.incomePerSec>0) {
+          if (p.isPlayer) {
+            player.userData.cash += p.incomePerSec;
+            // small coin sound
+            audioPlay('coin');
+          } else {
+            // find NPC by owner name and deposit
+            const npc = npcList.find(n=>n.name === p.owner);
+            if (npc) npc.cash += p.incomePerSec;
+          }
+        }
+      });
+      updateHUD();
+    }
+  }
+
+  // when player steals and then returns placing unit into their plot, we already used placeUnitInPlot
+  // Auto-guards: simple guard that tags (collides) thieves
+  function guardsTagging() {
+    // for simplicity, if a non-owner is near plot.display and holding a unit, force drop
+    plots.forEach(p=>{
+      const zone = new THREE.Vector3(p.x, 0, p.z);
+      // find any player or npc within zone that is carrying a unit belonging to a different owner
+      // check player
+      if (player.userData.holding) {
+        const h = player.userData.holding;
+        if (player.position.distanceTo(zone) < 2.8 && h.userData.owner !== 'YOU') {
+          // if shield active, they can't be here?
+          if (p.owner === 'YOU') return;
+          // guard tags
+          addFeed(`${p.owner}'s guard tagged you and you dropped ${h.userData.name}!`);
+          audioPlay('alarm');
+          // drop and return to original plot (if was originally from that plot) or drop to ground
+          playerDropHeldUnit();
+        }
+      }
+      // NPCs carrying units can also be tagged by guards (for simplicity)
+      npcList.forEach(npc=>{
+        // if npc has stolen unit flagged as stolen (we tracked by name containing '(stolen)')
+        const stolenIndex = npc.ownedUnits.findIndex(u=>u && (u.userData.owner.includes('(stolen)') || u.userData.owner.includes(' (stolen)')));
+        if (stolenIndex >= 0 && npc.mesh.position.distanceTo(zone) < 2.8) {
+          const stolenUnit = npc.ownedUnits.splice(stolenIndex,1)[0];
+          addFeed(`${p.owner}'s guard reclaimed ${stolenUnit.userData.name} from ${npc.name}`);
+          // return it to its original owner plot (if exists) or drop
+          const origOwnerName = stolenUnit.userData.owner.replace(' (stolen)','');
+          const origPlot = getPlotByOwner(origOwnerName);
+          if (origPlot) {
+            stolenUnit.userData.owner = origOwnerName;
+            placeUnitInPlot(stolenUnit, origPlot);
+            audioPlay('alarm');
+          } else {
+            // drop onto ground
+            stolenUnit.userData.owner = null;
+            stolenUnit.position.set(p.x+1.2, 1.2, p.z+0.4);
+            scene.add(stolenUnit);
+            audioPlay('denied');
+          }
+        }
+      });
+    });
+  }
+
+  // helper feed UI
+  function addFeed(str) {
+    const feed = document.getElementById('feed');
+    const ts = new Date().toLocaleTimeString();
+    feed.innerHTML = `<div style="margin-bottom:4px">[${ts}] ${str}</div>` + feed.innerHTML;
+    if (feed.childNodes.length > 40) feed.removeChild(feed.lastChild);
+  }
+
+  // HUD update
+  function updateHUD() {
+    document.getElementById('cash').innerText = Math.round(player.userData.cash);
+    document.getElementById('income').innerText = Math.round(player.userData.incomePerSec);
+    document.getElementById('owned').innerText = player.userData.ownedUnits.length;
+    document.getElementById('holding').innerText = player.userData.holding ? `${player.userData.holding.userData.name} (${player.userData.holding.userData.rarity})` : 'None';
+    updatePlotsHUD();
+
+    // shield button state
+    const p = plots.find(pl => pl.isPlayer);
+    const now = performance.now();
+    if (p.shield) {
+      shieldBtn.style.background = '#7adf7a';
+      shieldBtn.innerText = 'Shielded';
+      document.getElementById('shieldCd').innerText = 'Active';
+    } else {
+      shieldBtn.style.background = '#ff8c00';
+      shieldBtn.innerText = 'Activate';
+      if (now < p.shieldCooldownUntil) {
+        const s = Math.ceil((p.shieldCooldownUntil - now)/1000);
+        document.getElementById('shieldCd').innerText = `CD ${s}s`;
+      } else {
+        document.getElementById('shieldCd').innerText = '(Ready)';
+      }
+    }
+  }
+
+  // find nearest unit on belt or scene etc
+  function findUnitNearPosition(pos, range=2.5) {
+    let best = null; let min = Infinity;
+    const allUnits = unitsOnBelt.concat(...plots.map(p=>p.units)).concat(player.userData.holding? [player.userData.holding] : []);
+    for (const u of allUnits) {
+      if (!u) continue;
+      const d = u.position.distanceTo(pos);
+      if (d < range && d < min) { min = d; best = u; }
+    }
+    return best;
+  }
+
+  // === Player movement controls ===
+  const keys = {};
+  window.addEventListener('keydown', (e)=> { keys[e.key.toLowerCase()] = true; if (e.key==='h' || e.key==='H') toggleTutorial();});
+  window.addEventListener('keyup', (e)=> { keys[e.key.toLowerCase()] = false; });
+
+  let velocity = new THREE.Vector3();
+  let canJump = true;
+  function playerTick(dt) {
+    // basic ground detection
+    const forward = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    // determine movement direction by WASD relative to camera forward on XZ plane
+    const camDir = new THREE.Vector3(); camera.getWorldDirection(camDir); camDir.y=0; camDir.normalize();
+    forward.copy(camDir);
+    right.crossVectors(new THREE.Vector3(0,1,0), forward);
+
+    let moveDir = new THREE.Vector3();
+    if (keys['w']) moveDir.add(forward);
+    if (keys['s']) moveDir.sub(forward);
+    if (keys['a']) moveDir.add(right);
+    if (keys['d']) moveDir.sub(right);
+    moveDir.y = 0;
+    if (moveDir.lengthSq()>0) moveDir.normalize();
+    const isSprinting = keys['shift'];
+    const baseSpeed = 4;
+    const carryPenalty = player.userData.holding ? 0.55 : 1.0; // slower when carrying
+    const speed = baseSpeed * (isSprinting?1.85:1.0) * carryPenalty;
+    // simple gravity and vertical velocity
+    velocity.x = moveDir.x * speed;
+    velocity.z = moveDir.z * speed;
+    // Jump
+    if (keys[' '] && canJump) {
+      velocity.y = 6;
+      canJump = false;
+    }
+    velocity.y += -9.8 * dt;
+    // apply movement with simple collision: very basic
+    const newPos = player.position.clone().addScaledVector(velocity, dt);
+    // ground clamp
+    if (newPos.y < 0.9) { newPos.y = 0.9; velocity.y = 0; canJump = true; }
+    player.position.copy(newPos);
+
+    // rotate player to movement direction
+    if (moveDir.lengthSq()>0.001) {
+      const angle = Math.atan2(moveDir.x, moveDir.z);
+      player.rotation.y = angle;
+    }
+
+    // update holding unit position
+    if (player.userData.holding) {
+      const u = player.userData.holding;
+      u.position.set(player.position.x, player.position.y + 1.6, player.position.z - 1.4);
+    }
+  }
+
+  // camera follow update
+  function updateCamera() {
+    const idealPos = player.position.clone().add(new THREE.Vector3(0, followOffset.y, followOffset.z).applyAxisAngle(new THREE.Vector3(0,1,0), player.rotation.y));
+    // Smooth lerp
+    camera.position.lerp(idealPos, 0.08);
+    // look at player
+    const lookPos = player.position.clone().add(new THREE.Vector3(0,1.4,0));
+    camera.lookAt(lookPos);
+  }
+
+  // animate and main loop
+  let lastTime = performance.now();
+  function animate(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+
+    // belt texture scrolling
+    beltTex.offset.y -= beltSpeed * dt * 10;
+    // spawn units
+    if (now - lastSpawn > spawnInterval) {
+      spawnUnitOnBelt();
+      lastSpawn = now;
+    }
+    // move units on belt
+    for (let i=unitsOnBelt.length-1;i>=0;i--){
+      const u = unitsOnBelt[i];
+      u.position.z += beltSpeed * 100 * dt; // manual translation
+      // slight bob
+      u.position.y = 1.3 + Math.sin((now*0.002) + u.userData.id) * 0.06;
+      if (u.position.z > despawnPointZ) {
+        // despawn recycle
+        scene.remove(u);
+        unitsOnBelt.splice(i,1);
+      }
+    }
+
+    // player tick
+    playerTick(dt);
+    updateCamera();
+
+    // NPC ticks
+    npcList.forEach(n=>n.tick(dt));
+
+    // guard tagging
+    guardsTagging();
+
+    // shields expire check
+    updateShields(now);
+
+    // income tick
+    incomeTick(now);
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(animate);
+  }
+  requestAnimationFrame(animate);
+
+  // update HUD initially
+  updateOwnerIncome();
+  updateHUD();
+
+  // === Interaction handlers ===
+  window.addEventListener('keydown', (e)=>{
+    if (e.key.toLowerCase() === 'e') { // interact
+      // if near player's plot and holding -> try place
+      const playerPlot = plots.find(pl=>pl.isPlayer);
+      const distToOwnPlot = player.position.distanceTo(new THREE.Vector3(playerPlot.x, player.position.y, playerPlot.z));
+      if (player.userData.holding && distToOwnPlot < 4.5) {
+        tryPlaceInPlayerPlot();
+      } else {
+        playerTryInteract();
+      }
+    }
+    if (e.key.toLowerCase() === 'q') {
+      playerDropHeldUnit();
+    }
+  });
+
+  // HUD/Feed and small tutorial
+  let tutorialVisible = true;
+  document.getElementById('tutorial').style.display = 'block';
+  function toggleTutorial() {
+    tutorialVisible = !tutorialVisible;
+    document.getElementById('tutorial').style.display = tutorialVisible ? 'block' : 'none';
+  }
+  // H key toggles tutorial already wired in keydown listener
+
+  // small hint messages
+  function showHint(text, time=3000) {
+    const el = document.getElementById('hint');
+    el.innerText = text; el.style.display='block';
+    setTimeout(()=> el.style.display='none', time);
+  }
+
+  // allow clicking HUD to buy simple auto-buy for testing
+  // audio (WebAudio basic)
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  function audioPlay(name) {
+    try {
+      ensureAudio();
+      const t = audioCtx.currentTime;
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.connect(g); g.connect(audioCtx.destination);
+      if (name==='coin') { o.type='triangle'; o.frequency.setValueAtTime(880, t); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.07, t+0.01); o.frequency.exponentialRampToValueAtTime(1320, t+0.12); g.gain.exponentialRampToValueAtTime(0.0001, t+0.35); o.start(t); o.stop(t+0.4); }
+      if (name==='steal') { o.type='sawtooth'; o.frequency.setValueAtTime(440, t); g.gain.setValueAtTime(0.06,t); o.frequency.exponentialRampToValueAtTime(220, t+0.2); g.gain.exponentialRampToValueAtTime(0.0001, t+0.45); o.start(t); o.stop(t+0.5); }
+      if (name==='denied') { o.type='square'; o.frequency.setValueAtTime(220, t); g.gain.setValueAtTime(0.05,t); o.start(t); o.stop(t+0.2); }
+      if (name==='shield') { o.type='sine'; o.frequency.setValueAtTime(600,t); g.gain.setValueAtTime(0.06,t); o.start(t); o.stop(t+0.35); }
+      if (name==='alarm') { o.type='sawtooth'; o.frequency.setValueAtTime(300,t); g.gain.setValueAtTime(0.09,t); o.start(t); o.stop(t+0.6); }
+      if (name==='place') { o.type='triangle'; o.frequency.setValueAtTime(660,t); g.gain.setValueAtTime(0.05,t); o.start(t); o.stop(t+0.12); }
+    } catch (e) {
+      // audio might be blocked by browser until user interacts
+    }
+  }
+
+  // keyboard hints and first-time tutorial hints
+  addFeed('Welcome! Walk to the conveyor and press E to buy a unit. Carry it home and E to place.');
+  showHint('Press H to toggle tutorial.');
+
+  // set up some initial spawned units
+  for (let i=0;i<3;i++) spawnUnitOnBelt();
+
+  // UI update loop
+  setInterval(()=> {
+    updateHUD();
+  }, 400);
+
+  // small debug shortcuts for testing: keys 1..3 toggle NPC plot shields
+  window.addEventListener('keydown', (e)=>{
+    if (e.key === '1' || e.key === '2' || e.key === '3') {
+      const idx = parseInt(e.key)-1;
+      const p = plots.filter(pp=>!pp.isPlayer)[idx];
+      if (p) {
+        if (performance.now() < p.shieldCooldownUntil) { addFeed(`${p.owner} shield cooldown`); return; }
+        p.shield = true; p.shieldUntil = performance.now() + 6000; p.shieldCooldownUntil = performance.now() + 16000;
+        addFeed(`${p.owner} activated shield!`);
+      }
+    }
+  });
+
+  // placeUnitInPlot used by NPCs & initial placement test
+  function seedInitial() {
+    // give NPCs some initial units
+    npcList.forEach(npc=>{
+      const u = makeUnitObject();
+      u.userData.owner = npc.name;
+      placeUnitInPlot(u, npc.plot);
+    });
+  }
+  seedInitial();
+
+  // update owner incomes and HUD initially
+  updateOwnerIncome();
+  updateHUD();
+
+  // helper ensure units on belt and in scene don't overlap oddly
+  function cleanUpUnits() {
+    // remove units with no owner and not on belt if left lying too long
+  }
+
+  // window resize
+  window.addEventListener('resize', ()=>{
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  });
+
+  // Final: small periodic event: NPC theft targeting and players want to see drama
+  setInterval(()=> {
+    // occasionally have NPCs target player plots for stealing
+    npcList.forEach(npc=>{
+      if (Math.random() < 0.02) {
+        // attempt steal
+        npc.state='stealing';
+        npc.pickStealTarget();
+      }
+    });
+  }, 1200);
+
+})();
+</script>
+</body>
+</html>
